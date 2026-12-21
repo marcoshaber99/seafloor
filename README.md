@@ -1,12 +1,18 @@
 # Seafloor
 
-[Seafloor](https://seafloor.pages.dev/) is an interactive globe of CO₂ emissions reported under the EU's maritime monitoring programme. It covers 25,417 ships from 2018 to 2025, using 101,614 full-year reports with positive CO₂ emissions.
+[Seafloor](https://seafloor.pages.dev/) is an interactive globe of CO₂ emissions reported by 25,417 ships from 2018 to 2025. It draws on 101,614 full-year reports with positive emissions from the EU's [THETIS-MRV dataset](https://mrv.emsa.europa.eu/#public/emission-report).
 
-[![Seafloor showing the 2025 fleet grouped by inferred registry](public/og.png)](https://seafloor.pages.dev/)
+[![The 2025 globe centred on the Atlantic, with ship counts for Panama, Portugal and Liberia and a colour scale for annual CO₂ emissions](docs/globe.webp)](https://seafloor.pages.dev/)
 
-Each dot represents one ship. Ships are grouped by the country inferred from their port of registry. The [THETIS-MRV reports](https://mrv.emsa.europa.eu/#public/emission-report) provide annual totals. They contain no vessel locations or routes.
+Each dot represents one ship. The reports give annual totals but no ship positions or routes, so Seafloor groups ships by the country inferred from their port of registry. Ships with an unknown registry still appear in search results and totals.
 
-Select a country to see its fleet ranked by emissions, or a ship to see its reporting history. **Compare** shows the change in total CO₂ for the whole fleet and for the ships with positive emissions in both years.
+Select a country label to see its fleet, with the highest emitters at the centre. To open a ship's reporting history, select a dot or search by name or IMO number.
+
+## Comparing years
+
+**Compare** shows the change in reported CO₂ for the whole fleet and for ships that reported positive CO₂ in both years, matched by IMO number.
+
+[From 2024 to 2025](https://seafloor.pages.dev/#globe?year=2025&from=2024), reporting coverage expanded and total reported CO₂ rose **3.38%**. The 10,052 ships in both years together reported **3.50%** less CO₂.
 
 ## Run locally
 
@@ -28,7 +34,7 @@ bun run tsc --noEmit
 bun run build
 ```
 
-The build exports a static site to `out/`. See the [data guide](docs/data.md) for sources and reproduction steps, and the [architecture notes](docs/ARCHITECTURE.md) for how the globe works.
+The build exports a static site to `out/`. The [architecture notes](docs/ARCHITECTURE.md) describe how the site loads the data and renders the globe. The [data guide](docs/data.md) explains how to reproduce the dataset from the original workbooks.
 
 ## License
 
