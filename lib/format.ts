@@ -5,12 +5,17 @@ export function formatCount(n: number): string {
 export function formatCO2(tonnes: number): string {
   if (tonnes >= 1_000_000) return `${(tonnes / 1_000_000).toFixed(1)}M t`
   if (tonnes >= 1_000) return `${(tonnes / 1_000).toFixed(1)}K t`
-  return `${tonnes.toFixed(0)} t`
+  if (tonnes > 0 && tonnes < 0.001) return '<0.001 t'
+  return tonnes.toLocaleString('en-US', { maximumFractionDigits: 3 }) + ' t'
 }
 
-export function formatEUR(eur: number): string {
-  if (eur >= 1_000_000_000) return `€${(eur / 1_000_000_000).toFixed(2)}B`
-  if (eur >= 1_000_000) return `€${(eur / 1_000_000).toFixed(1)}M`
-  if (eur >= 1_000) return `€${(eur / 1_000).toFixed(0)}K`
-  return `€${eur.toFixed(0)}`
+export function signedCO2(tonnes: number) {
+  return (tonnes > 0 ? '+' : tonnes < 0 ? '−' : '') + formatCO2(Math.abs(tonnes))
+}
+
+export function changePct(now: number, before: number) {
+  if (before <= 0) return '—'
+  return (now / before - 1).toLocaleString('en-US', {
+    style: 'percent', signDisplay: 'exceptZero', minimumFractionDigits: 2, maximumFractionDigits: 2,
+  }).replace('-', '−')
 }

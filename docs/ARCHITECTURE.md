@@ -1,105 +1,32 @@
 # Architecture
 
-Engineering decisions for Seafloor. This document explains *why*, not *what* — read the actual source files for implementation details.
+Seafloor is a static Next.js site. React renders the controls and reports. React Three Fiber renders the globe in a client-only canvas. The [Python pipeline](data.md) prepares the data before deployment.
 
----
+## Loading a year
 
-## 1. Stack Compatibility
+The manifest in `public/data/` lists the available years and their files. `lib/data-loader.ts` fetches a numeric file and a JSON index together, then validates their structure, row counts and annual totals. Where Web Crypto is available, the loader also checks both hashes. It caches up to three decoded years. Ship histories load separately when a report opens.
 
-All installed versions are peer-compatible. Verified February 2026.
+The Zustand store keeps the requested year separate from the displayed one. A late response can populate the cache, but only the most recent request can replace the displayed fleet. If a download fails, the user can retry while the current view remains available.
 
-| Package | Version | Notes |
-|---------|---------|-------|
-| Next.js | 16.1.6 | App Router, Turbopack for dev |
-| React | 19.2.3 | |
-| @react-three/fiber | 9.5.0 | Requires React 19 |
-| @react-three/drei | 10.7.7 | |
-| @react-three/postprocessing | 3.0.4 | |
-| Three.js | 0.183.1 | |
-| three-globe | 2.45.0 | Pulls d3-geo, h3-js WASM — monitor bundle size |
-| Tailwind CSS | 4.x | PostCSS plugin, cascade layers |
-| Zustand | 5.0.11 | |
+`lib/atlas.ts` encodes the year, comparison period, ship types, registries, company and selected IMO in the URL fragment. For example, `#globe?year=2025&from=2020&registry=LR` compares Liberia's 2020 and 2025 reports.
 
----
+## Fleet selection
 
-## 2. Key Decisions and Why
+`lib/fleet.ts` keeps separate lists of matching reports and mapped reports. Totals and rankings include ships with unknown registries. The renderer and pointer hit tests use the same compact list of mapped ships.
 
-### R3F Canvas is client-only (`app/page.tsx`)
+`lib/comparison.ts` applies filters to each year independently and matches the sorted lists by IMO. A matched ship appears in its later registry on the overview. Selecting one registry requires the ship to match it in both years.
 
-R3F requires browser APIs (WebGL, requestAnimationFrame). Next.js 16 requires `ssr: false` to be in a client component — so `page.tsx` has `'use client'` + `dynamic()`. This is a deviation from the typical App Router pattern but is required.
+## Rendering
 
-### three-globe for the sphere only
+The scene consists of a textured sphere, a horizon plane and one instanced mesh for the ships. Measurements stay in Float64. Only the rendering attributes use Float32.
 
-three-globe renders the globe mesh, atmosphere halo, and country polygon outlines. We do NOT use its `pointsData()`, `arcsData()`, or `hexBinData()` for vessel data — those create internal geometries that can't be efficiently updated per frame at 12K+ scale.
+- `lib/overview.ts` separates overlapping registry groups on the sphere and arranges ships in a golden-angle spiral. Group area scales with ship count. Each group's centre can move up to 3.4° from its annual display anchor.
+- `lib/placement.ts` lays out one registry as ranked rings or comparison spokes. The shader draws each spoke and its tip on the same pair of triangles.
+- `lib/instances.ts` captures the current positions and opacity when a transition is interrupted. A ship moves between positions only when both IMO and registry match. Outgoing markers fade beyond the pickable part of the buffer.
+- `lib/marker-motion.ts` mirrors the vertex shader on the CPU for hit testing during transitions. `lib/flight.ts` coordinates camera turns and zooms. Manual input interrupts a flight.
 
-three-globe's `pauseAnimation()` is NOT called. Early testing showed it breaks texture/polygon initialization. The internal ticker has negligible performance impact.
+The canvas renders on demand. Rotation, camera motion, data changes and pointer events request frames. Reduced motion disables the initial rotation and skips automatic flights and marker transitions.
 
-### Single InstancedMesh for all vessels
+## Hosting
 
-All ~13,000 vessels render as one draw call via `THREE.InstancedMesh` with `InstancedBufferAttribute` arrays. Per-instance data (position, color, scale, opacity) stored in Float32Array buffers.
-
-Why not gl.POINTS: many mobile GPUs cap `gl_PointSize` at 64px, and points can't be raycasted reliably. `CircleGeometry(0.8, 8)` gives consistent sizing and proper hit detection.
-
-Billboard technique: vertices offset in view-space so circles always face camera. Additive blending makes overlapping points glow brighter (reinforces dense emission clusters). `frustumCulled = false` because frustum-testing 13K instances costs more than rendering them all.
-
-### Binary data format
-
-See `scripts/build_binary.py` for the exact format. 32-byte header + 11 float32s per vessel. Each year is ~550KB raw. Designed for zero-copy GPU upload — the Float32Array from the fetch goes directly into InstancedBufferAttribute.
-
-Vessel positions use flag-state centroids with deterministic jitter (md5 hash of IMO). This is because THETIS-MRV has no port-of-departure data — only annual aggregates per vessel. The circular clusters on the globe represent a country's fleet.
-
-### Post-processing: standard Bloom, not SelectiveBloom
-
-SelectiveBloom requires explicit refs to every object and doesn't support InstancedMesh natively. Instead, vessel shader outputs color × 1.5 (values > 1.0 drive bloom), globe surface uses non-emissive material (ignored by bloom). The `flat` prop on Canvas disables renderer tone mapping to avoid double tone mapping with the EffectComposer.
-
-### Tailwind 4 cascade layers
-
-Tailwind 4 utilities live inside `@layer utilities`, which has lower priority than unlayered CSS. Any custom CSS MUST be inside `@layer base` — otherwise it overrides all Tailwind utilities. See `app/globals.css`.
-
-### Zustand store pattern
-
-State subscriptions use granular selectors: `useStore((s) => s.year)`, not `useStore()`. This prevents R3F Canvas re-renders when unrelated state changes. The store's `setYear` action includes an ETS guard — auto-resets colorMode to 'co2' when switching to years before 2024.
-
----
-
-## 3. Data Loading Strategy
-
-1. Initial mount: fetch `vessels-2024.bin` + `index-2024.json` in parallel. Render immediately.
-2. After first paint: `lib/use-prefetch.ts` background-fetches remaining 6 years via `requestIdleCallback`.
-3. Year switch: if cached → buffer attribute swap (<5ms). If not cached → fetch + decode + render.
-
-Memory budget: ~35MB JS heap, ~60MB GPU VRAM. Well within browser limits.
-
----
-
-## 4. Performance Budget
-
-| Metric | Target |
-|--------|--------|
-| Frame rate | 60 fps sustained |
-| Draw calls | 3–5 per frame |
-| Initial load | < 2s on 4G |
-| Year switch (cached) | < 100ms |
-| Bundle (JS, gzipped) | < 400 KB |
-
-Rules:
-- Never create individual meshes per vessel
-- Never rebuild geometry on filter/year change — only update buffer attributes
-- Never use three-globe's data layers for vessel rendering
-- Globe texture: 4K max (not 8K)
-- Color computed on CPU (shared with 2D legend), not in shader
-
----
-
-## 5. Risks
-
-| Risk | Status |
-|------|--------|
-| three-globe animation loop conflicts with R3F | Resolved: don't call pauseAnimation(), no issues observed |
-| InstancedMesh raycasting is O(n) | Open: need spatial grid or GPU picking for hover detection |
-| Dense clusters at flag-of-convenience states | Mitigated: sqrt-scaled jitter + log sizing + additive blending |
-| Mobile GPU performance | Open: may need to detect GPU tier and reduce quality |
-| three-globe bundle size (h3-js WASM) | Open: audit after first production build |
-| Tailwind cascade layer override | Resolved: custom CSS in @layer base, no unlayered wildcards |
-| Double tone mapping | Resolved: flat prop on Canvas, no ToneMapping effect |
-| Next.js 16 SSR bailout | Resolved: page.tsx is 'use client' with dynamic import |
+Serve `out/` from the site root. The numeric files are gzip streams that the client reads as binary data. Serve each `.bin` file as stored without assigning the internal gzip layer to the HTTP `Content-Encoding` header.

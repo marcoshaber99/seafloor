@@ -1,13 +1,13 @@
 'use client'
 
-import { useRef, useMemo, useEffect, useCallback } from 'react'
-import { useFrame, type ThreeEvent } from '@react-three/fiber'
+import { useRef, useMemo, useLayoutEffect, useCallback } from 'react'
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import * as THREE from 'three'
 import { useStore } from '@/lib/store'
-import { loadYear } from '@/lib/data-loader'
-import { GLOBE_RADIUS, MAX_VESSELS, FIELDS_PER_VESSEL, BINARY_FIELDS } from '@/lib/constants'
-import { latLngToVec3 } from '@/lib/geo'
-import { co2ToColor } from '@/lib/color'
+import { markerOpacity, motionDuration, sampleMarker } from '@/lib/marker-motion'
+import { pickMarker } from '@/lib/picking'
+import { GLOBE_RADIUS, MAX_VESSELS } from '@/lib/constants'
+import { createVesselGeometry, writeInstances, type Frame } from '@/lib/instances'
 import vertexShader from '@/shaders/vessel.vert.glsl'
 import fragmentShader from '@/shaders/vessel.frag.glsl'
 
@@ -17,35 +17,37 @@ function vesselRaycast(
   this: THREE.InstancedMesh,
   raycaster: THREE.Raycaster,
   intersects: THREE.Intersection[],
+  height: number,
+  count: number,
+  progress: number,
+  scratch: Float32Array,
 ) {
   const posAttr = this.geometry.getAttribute(
     'instancePosition',
   ) as THREE.InstancedBufferAttribute | undefined
   if (!posAttr) return
 
-  const pos = posAttr.array as Float32Array
-  const count = this.count
+  let pos = posAttr.array as Float32Array
+  // Only calculate intermediate CPU positions on pointer events. Outgoing
+  // reports in the tail of the buffer never participate in picking.
+  if (progress < 1) {
+    for (let i = 0; i < count; i++) {
+      const t = sampleMarker(this.geometry, i, progress, _v)
+      // A zero vector fails the visible-hemisphere test in pickMarker.
+      if (markerOpacity(this.geometry, i, t) < .22) _v.set(0, 0, 0)
+      _v.toArray(scratch, i * 3)
+    }
+    pos = scratch
+  }
   const { ray } = raycaster
   const camPos = ray.origin
 
-  // Scale threshold with camera distance so hover zone feels consistent
-  const threshold = 2.0 * (camPos.length() / 300)
+  // Convert the target radius from CSS pixels to world units at the near surface.
+  const pixels = height < 700 ? 10 : 7
+  const depth = camPos.length() - GLOBE_RADIUS
+  const threshold = (2 * pixels * depth) / (height * raycaster.camera.projectionMatrix.elements[5])
 
-  let bestDist = Infinity
-  let bestIdx = -1
-
-  for (let i = 0; i < count; i++) {
-    _v.set(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2])
-
-    // Skip vessels on the far side of the globe
-    if (camPos.dot(_v) < 0) continue
-
-    const d = ray.distanceToPoint(_v)
-    if (d < threshold && d < bestDist) {
-      bestDist = d
-      bestIdx = i
-    }
-  }
+  const bestIdx = pickMarker(ray, pos, count, threshold)
 
   if (bestIdx !== -1) {
     _v.set(pos[bestIdx * 3], pos[bestIdx * 3 + 1], pos[bestIdx * 3 + 2])
@@ -63,171 +65,104 @@ function vesselRaycast(
   }
 }
 
-export function VesselLayer() {
+export function VesselLayer({ frame, spotlight, preview }: {
+  frame: Frame | null
+  spotlight: boolean
+  preview: number | null
+}) {
+  const prior = useRef<Frame | null>(null)
+  const start = useRef(0)
+  const duration = useRef(1)
+  const scratch = useMemo(() => new Float32Array(MAX_VESSELS * 3), [])
   const meshRef = useRef<THREE.InstancedMesh>(null!)
   const materialRef = useRef<THREE.ShaderMaterial>(null!)
-  const visibleMapRef = useRef(new Int32Array(MAX_VESSELS))
   const prevHoveredRef = useRef(-1)
-
-  const year = useStore((s) => s.year)
-  const colorMode = useStore((s) => s.colorMode)
-  const filters = useStore((s) => s.filters)
-  const selectedCompany = useStore((s) => s.selectedCompany)
+  const { data, fleet } = frame ?? {}
   const selectedVessel = useStore((s) => s.selectedVessel)
-  const binary = useStore((s) => s.binaries.get(s.year))
-  const index = useStore((s) => s.indices.get(s.year))
-  const setBinary = useStore((s) => s.setBinary)
-  const setIndex = useStore((s) => s.setIndex)
+  const geometry = useMemo(() => createVesselGeometry(), [])
 
-  const geometry = useMemo(() => new THREE.CircleGeometry(0.8, 8), [])
-
-  const introRef = useRef(true)
+  const invalidate = useThree((s) => s.invalidate)
+  const get = useThree((s) => s.get)
 
   const uniforms = useMemo(
     () => ({
-      uTime: { value: 0 },
-      uCamDist: { value: 300 },
+      uViewport: { value: new THREE.Vector2(1, 1) },
+      uIntroScale: { value: matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 0 },
+      uProgress: { value: 1 },
+      uSpotlight: { value: 0 },
+      uSelection: { value: 0 },
+      uPreview: { value: new THREE.Vector2(-1, 0) },
+      uSelectedIndex: { value: -1 },
       uHoveredIndex: { value: -1 },
-      uCamPos: { value: new THREE.Vector3(0, 0, 300) },
-      uIntroScale: { value: 0 },
     }),
     [],
   )
 
-  const buffersRef = useRef({
-    instancePosition: new Float32Array(MAX_VESSELS * 3),
-    instanceColor: new Float32Array(MAX_VESSELS * 3),
-    instanceScale: new Float32Array(MAX_VESSELS),
-    instanceOpacity: new Float32Array(MAX_VESSELS),
-  })
-
-  useEffect(() => {
-    if (meshRef.current) meshRef.current.raycast = vesselRaycast
-  }, [])
-
-  useEffect(() => {
-    if (useStore.getState().binaries.has(year)) return
-    loadYear(year).then(({ buffer, index }) => {
-      setBinary(year, buffer)
-      setIndex(year, index)
-    })
-  }, [year, setBinary, setIndex])
-
-  const companyIndices = useMemo(() => {
-    if (!selectedCompany || !index) return null
-    const set = new Set<number>()
-    for (let i = 0; i < index.vessels.length; i++) {
-      if (index.vessels[i].company_name === selectedCompany) set.add(i)
-    }
-    return set
-  }, [selectedCompany, index])
-
-  useEffect(() => {
-    if (!binary || !meshRef.current) return
-
-    const buffers = buffersRef.current
-    const map = visibleMapRef.current
-    const count = binary.length / FIELDS_PER_VESSEL
-    const pos = new THREE.Vector3()
-    let visible = 0
-
-    for (let i = 0; i < count; i++) {
-      const offset = i * FIELDS_PER_VESSEL
-      const shipTypeId = binary[offset + BINARY_FIELDS.SHIP_TYPE_ID]
-      const flagIsoId = binary[offset + BINARY_FIELDS.FLAG_ISO_ID]
-
-      if (filters.shipTypes.size > 0 && !filters.shipTypes.has(shipTypeId)) continue
-      if (filters.flagIsos.size > 0 && !filters.flagIsos.has(flagIsoId)) continue
-
-      latLngToVec3(
-        binary[offset + BINARY_FIELDS.LAT],
-        binary[offset + BINARY_FIELDS.LNG],
-        GLOBE_RADIUS + 0.5,
-        pos,
-      )
-      buffers.instancePosition[visible * 3 + 0] = pos.x
-      buffers.instancePosition[visible * 3 + 1] = pos.y
-      buffers.instancePosition[visible * 3 + 2] = pos.z
-
-      const [r, g, b] = co2ToColor(binary, offset, colorMode)
-      buffers.instanceColor[visible * 3 + 0] = r
-      buffers.instanceColor[visible * 3 + 1] = g
-      buffers.instanceColor[visible * 3 + 2] = b
-
-      const co2 = binary[offset + BINARY_FIELDS.CO2_TOTAL]
-      buffers.instanceScale[visible] = Math.log10(Math.max(co2, 1)) / 5.5
-
-      const vesselIdx = binary[offset + BINARY_FIELDS.VESSEL_INDEX]
-      if (selectedVessel !== null) {
-        buffers.instanceOpacity[visible] = vesselIdx === selectedVessel ? 1.0 : 0.2
-      } else if (companyIndices) {
-        buffers.instanceOpacity[visible] = companyIndices.has(vesselIdx) ? 1.0 : 0.2
-      } else {
-        buffers.instanceOpacity[visible] = 1.0
-      }
-
-      map[visible] = i
-      visible++
-    }
-
+  useLayoutEffect(() => {
     const mesh = meshRef.current
-    mesh.count = visible
-
-    const geom = mesh.geometry
-    const setAttr = (name: string, arr: Float32Array, itemSize: number) => {
-      const existing = geom.getAttribute(name) as THREE.InstancedBufferAttribute | undefined
-      if (existing) {
-        existing.set(arr)
-        existing.needsUpdate = true
-      } else {
-        geom.setAttribute(name, new THREE.InstancedBufferAttribute(arr, itemSize))
-      }
+    const u = materialRef.current.uniforms
+    if (!frame) {
+      mesh.count = 0
+      prior.current = null
+      return
     }
+    const { fleet } = frame
+    const previous = matchMedia('(prefers-reduced-motion: reduce)').matches ? null : prior.current
+    mesh.raycast = (ray, hits) => vesselRaycast.call(mesh, ray, hits, get().size.height,
+      fleet.mapped.length, u.uProgress.value, scratch)
+    mesh.count = writeInstances(geometry, frame, previous, u.uProgress.value)
+    duration.current = previous ? motionDuration(previous, frame) : 1
+    u.uProgress.value = previous ? 0 : 1
+    start.current = performance.now()
+    prior.current = frame
+    invalidate()
+  }, [frame, get, geometry, invalidate, scratch])
 
-    setAttr('instancePosition', buffers.instancePosition, 3)
-    setAttr('instanceColor', buffers.instanceColor, 3)
-    setAttr('instanceScale', buffers.instanceScale, 1)
-    setAttr('instanceOpacity', buffers.instanceOpacity, 1)
-  }, [binary, colorMode, filters, companyIndices, selectedVessel])
+  useLayoutEffect(() => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      materialRef.current.uniforms.uSpotlight.value = Number(spotlight)
+    }
+    invalidate()
+  }, [spotlight, invalidate])
 
-  const handlePointerMove = useCallback(
-    (e: ThreeEvent<PointerEvent>) => {
-      e.stopPropagation()
-      const idx = e.intersections[0]?.instanceId ?? -1
-      if (idx === prevHoveredRef.current) return
-      prevHoveredRef.current = idx
+  useLayoutEffect(() => {
+    const active = materialRef.current.uniforms.uPreview.value
+    // Keep the previous ID until its fade has finished.
+    if (preview !== null) active.x = preview
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) active.y = Number(preview !== null)
+    invalidate()
+  }, [preview, invalidate])
 
-      if (materialRef.current) {
-        materialRef.current.uniforms.uHoveredIndex.value = idx
-      }
+  useLayoutEffect(() => {
+    // -1 shows the whole fleet. An unmapped selection (-2) dims every marker.
+    const index = selectedVessel === null ? -1 : (fleet?.mapped.indexOf(selectedVessel) ?? -1)
+    const u = materialRef.current.uniforms
+    u.uSelectedIndex.value = selectedVessel !== null && index < 0 ? -2 : index
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      u.uSelection.value = Number(selectedVessel !== null)
+    }
+    invalidate()
+    prevHoveredRef.current = -1
+    materialRef.current.uniforms.uHoveredIndex.value = -1
+  }, [fleet, selectedVessel, invalidate])
 
-      if (idx >= 0 && binary) {
-        const binaryIdx = visibleMapRef.current[idx]
-        const vesselIndex =
-          binary[binaryIdx * FIELDS_PER_VESSEL + BINARY_FIELDS.VESSEL_INDEX]
-        useStore.getState().setHovered(vesselIndex)
-      } else {
-        useStore.getState().setHovered(-1)
-      }
+  const handlePointerMove = useCallback((e: ThreeEvent<PointerEvent>) => {
+    e.stopPropagation()
+    const idx = e.buttons ? -1 : (e.instanceId ?? -1)
+    if (idx === prevHoveredRef.current) return
+    prevHoveredRef.current = idx
+    materialRef.current.uniforms.uHoveredIndex.value = idx
+    useStore.getState().setHovered(fleet?.mapped[idx] ?? -1)
+    invalidate()
+  }, [fleet, invalidate])
 
-      document.body.style.cursor = idx >= 0 ? 'pointer' : 'auto'
-    },
-    [binary],
-  )
-
-  const handleClick = useCallback(
-    (e: ThreeEvent<MouseEvent>) => {
-      e.stopPropagation()
-      const idx = e.intersections[0]?.instanceId ?? -1
-      if (idx >= 0 && binary) {
-        const binaryIdx = visibleMapRef.current[idx]
-        const vesselIndex =
-          binary[binaryIdx * FIELDS_PER_VESSEL + BINARY_FIELDS.VESSEL_INDEX]
-        useStore.getState().setSelected(vesselIndex)
-      }
-    },
-    [binary],
-  )
+  const handleClick = useCallback((e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation()
+    const i = fleet?.mapped[e.instanceId ?? -1]
+    if (i !== undefined && data && e.delta < 5) {
+      useStore.getState().setSelectedVessel(i)
+    }
+  }, [data, fleet])
 
   const handlePointerOut = useCallback(() => {
     prevHoveredRef.current = -1
@@ -235,27 +170,55 @@ export function VesselLayer() {
       materialRef.current.uniforms.uHoveredIndex.value = -1
     }
     useStore.getState().setHovered(-1)
-    document.body.style.cursor = 'auto'
-  }, [])
+    invalidate()
+  }, [invalidate])
 
-  useFrame(({ clock, camera }) => {
+  useFrame(({ clock, size, camera, pointer }, delta) => {
     if (!materialRef.current) return
-    const elapsed = clock.getElapsedTime()
-    materialRef.current.uniforms.uTime.value = elapsed
-    materialRef.current.uniforms.uCamDist.value = camera.position.length()
-    materialRef.current.uniforms.uCamPos.value.copy(camera.position)
-
-    if (introRef.current) {
-      const t = Math.min(Math.max((elapsed - 1.0) / 0.8, 0), 1)
-      materialRef.current.uniforms.uIntroScale.value = 1 - (1 - t) ** 3
-      if (t >= 1) introRef.current = false
+    const u = materialRef.current.uniforms
+    u.uViewport.value.set(size.width, size.height)
+    const active = u.uPreview.value
+    // Keep the surroundings dim while the preview becomes a close-up.
+    // Otherwise the other countries flash back to full brightness on click.
+    const hold = active.x === fleet?.registry && u.uProgress.value < .4
+    if (!hold && active.y !== Number(preview !== null)) {
+      active.y = THREE.MathUtils.clamp(active.y + (preview === null ? -1 : 1) * Math.min(.05, delta) * 5, 0, 1)
+      invalidate()
+    }
+    if (u.uProgress.value < 1) {
+      const t = Math.min(1, (performance.now() - start.current) / duration.current)
+      u.uProgress.value = t
+      if (t < 1) invalidate()
+      else meshRef.current.count = fleet?.mapped.length ?? 0
+    }
+    if (u.uSelection.value !== Number(selectedVessel !== null)) {
+      u.uSelection.value = THREE.MathUtils.clamp(
+        u.uSelection.value + (selectedVessel === null ? -1 : 1) * Math.min(.05, delta) * 5, 0, 1)
+      invalidate()
+    }
+    if (u.uSpotlight.value !== Number(spotlight)) {
+      u.uSpotlight.value = THREE.MathUtils.clamp(
+        u.uSpotlight.value + (spotlight ? 1 : -1) * Math.min(.05, delta) * 3.8, 0, 1)
+      invalidate()
+    }
+    // The pointer can be stationary while the camera zooms or orbits.
+    if (prevHoveredRef.current >= 0) {
+      sampleMarker(geometry, prevHoveredRef.current, u.uProgress.value, _v)
+      _v.project(camera)
+      const dx = (_v.x - pointer.x) * size.width / 2
+      const dy = (_v.y - pointer.y) * size.height / 2
+      if (dx * dx + dy * dy > 12 * 12) handlePointerOut()
+    }
+    if (u.uIntroScale.value < 1) {
+      u.uIntroScale.value = Math.min(1, clock.elapsedTime / .75)
+      invalidate()
     }
   })
 
   return (
     <instancedMesh
       ref={meshRef}
-      args={[geometry, undefined, MAX_VESSELS]}
+      args={[geometry, undefined, MAX_VESSELS * 2]}
       frustumCulled={false}
       onPointerMove={handlePointerMove}
       onPointerOut={handlePointerOut}
@@ -268,7 +231,6 @@ export function VesselLayer() {
         uniforms={uniforms}
         transparent
         depthWrite={false}
-        blending={THREE.AdditiveBlending}
       />
     </instancedMesh>
   )

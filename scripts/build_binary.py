@@ -1,217 +1,205 @@
-"""
-Build binary vessel data for the Seafloor WebGL client.
+"""Build the eight-year Seafloor release. See docs/data.md for the format and scope."""
 
-Reads data/processed/YYYY.json + public/data/geo-centroids.json
-Outputs public/data/vessels-YYYY.bin + public/data/index-YYYY.json
-
-Binary format (little-endian):
-  Header (32 bytes):
-    0   uint32  magic (0x53464C52 = "SFLR")
-    4   uint32  version (1)
-    8   uint32  vesselCount
-    12  uint32  fieldsPerVessel (11)
-    16  uint32  year
-    20  byte[12] reserved (zero)
-
-  Body (vesselCount × 11 floats):
-    0  lat, 1  lng, 2  co2_total, 3  co2_eu_ets, 4  ets_cost_eur,
-    5  fuel_consumption, 6  distance_nm, 7  time_at_sea_hours,
-    8  ship_type_id, 9  flag_iso_id, 10  vessel_index
-
-Usage:
-    uv run python scripts/build_binary.py
-"""
-
-import json
-import struct
+import argparse
+import gzip
 import hashlib
+import json
 import math
-from pathlib import Path
+import re
+import struct
+import tempfile
 from collections import Counter
+from datetime import datetime
+from pathlib import Path
 
+from vessel_fields import SHIP_TYPES, SHIP_TYPE_TO_ID, imo_jitter
+from geo_lookup import CENTROIDS, FLAG_STATE_MAP
+from parse_thetis import METRICS, parse
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / "data"
+PUBLIC = ROOT / "public" / "data"
 MAGIC = 0x53464C52
-VERSION = 1
-FIELDS_PER_VESSEL = 11
-
-SHIP_TYPES = [
-    "Bulk carrier",
-    "Chemical tanker",
-    "Combination carrier",
-    "Container ship",
-    "Container/ro-ro cargo ship",
-    "Gas carrier",
-    "General cargo ship",
-    "LNG carrier",
-    "Oil tanker",
-    "Other ship types",
-    "Other ship types (Offshore)",
-    "Passenger ship",
-    "Passenger ship (Cruise Passenger ship)",
-    "Refrigerated cargo carrier",
-    "Ro-pax ship",
-    "Ro-ro ship",
-    "Vehicle carrier",
-]
-SHIP_TYPE_TO_ID = {t: i for i, t in enumerate(SHIP_TYPES)}
+VERSION = 3
+STRIDE = 2 + len(METRICS) + 2
+ROW = struct.Struct(f"<{STRIDE}d")
+HEADER = struct.Struct("<6I8x")
+REGISTRIES = {v["iso"]: v["country"] for v in FLAG_STATE_MAP.values()} | {"XX": "Unmapped"}
+ISOS = sorted(REGISTRIES)
+META = ("imo", "name", "registry", "company_id", "company", "verifier", "technical", "row", "issues")
 
 
-def imo_jitter(imo: str, seed_extra: int = 0) -> tuple[float, float]:
-    """Deterministic pseudorandom jitter from IMO string. Returns (dlat, dlng) in degrees."""
-    h = hashlib.md5(f"{imo}:{seed_extra}".encode()).digest()
-    # Use first 8 bytes for two floats in [0, 1)
-    a = int.from_bytes(h[0:4], "little") / 0xFFFFFFFF
-    b = int.from_bytes(h[4:8], "little") / 0xFFFFFFFF
-    # Convert to angle + radius (uniform disk sampling)
-    angle = a * 2 * math.pi
-    radius = math.sqrt(b)  # sqrt for uniform area distribution
-    return (radius * math.cos(angle), radius * math.sin(angle))
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
 
-def build_year(
-    json_path: Path,
-    centroids: dict,
-    flag_iso_list: list[str],
-    out_dir: Path,
-):
-    with open(json_path) as f:
-        data = json.load(f)
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
 
-    vessels = data["vessels"]
-    year = vessels[0]["year"] if vessels else int(json_path.stem)
 
-    # Sort by IMO for stable ordering across years
-    vessels.sort(key=lambda v: v.get("imo", ""))
+def verify_inputs(sources, raw):
+    expected = {entry["file"] for entry in sources.values()}
+    diff = expected ^ {file.name for file in raw.glob("*.xlsx")}
+    if diff:
+        raise ValueError(f"Check workbook filenames against data/sources.json — {sorted(diff)}")
+    for year, entry in sources.items():
+        name = entry["file"]
+        if not re.fullmatch(rf"{year}-v[0-9]+-[0-9]{{8}}-EU MRV Publication of information.xlsx", name):
+            raise ValueError(f"Unexpected publication name {name}")
+        if sha((raw / name).read_bytes()) != entry["sha256"]:
+            raise ValueError(f"{name} checksum differs from data/sources.json")
 
-    # Count vessels per flag for jitter scaling
-    flag_counts = Counter(v.get("flag_iso") or "XX" for v in vessels)
 
-    flag_iso_to_id = {iso: i for i, iso in enumerate(flag_iso_list)}
+def reconcile(source, full, partial):
+    positive = sorted((v for v in full if v["co2"] > 0), key=lambda v: v["imo"])
+    for key, rows in (("positive", positive), ("full", full), ("partial_reports", partial)):
+        if len(rows) != source[key]:
+            raise ValueError(f"{source['file']} {key} count mismatch, got {len(rows)}")
+    for key, expected in source["full_sums_t"].items():
+        if any(v[key] is None for v in full):
+            raise ValueError(f"Missing required {key}")
+        total = math.fsum(v[key] for v in full)
+        if abs(total - expected) > 0.00001:
+            raise ValueError(f"{source['file']} {key} sum mismatch, got {total}")
+    return positive
 
-    # Build binary buffer and JSON index
-    body = bytearray()
-    index_vessels = []
 
-    for i, v in enumerate(vessels):
-        iso = v.get("flag_iso") or "XX"
-        centroid = centroids.get(iso, {"lat": 0.0, "lng": 0.0})
-        base_lat = centroid["lat"]
-        base_lng = centroid["lng"]
+def position(imo, iso, count):
+    if iso == "XX":
+        return math.nan, math.nan
+    lat, lng = CENTROIDS[iso]
+    dx, dy = imo_jitter(imo)
+    radius = min(math.sqrt(count) / 5, 8)
+    return max(-90, min(90, lat + radius * dx)), (lng + radius * dy + 180) % 360 - 180
 
-        # Deterministic jitter scaled by sqrt(flag_count), max base radius 2°
-        count = flag_counts[iso]
-        jitter_radius = min(2.0 * math.sqrt(count) / 10.0, 8.0)
-        dlat, dlng = imo_jitter(v.get("imo", str(i)))
-        lat = base_lat + dlat * jitter_radius
-        lng = base_lng + dlng * jitter_radius
 
-        # Clamp latitude to valid range
-        lat = max(-90.0, min(90.0, lat))
-
-        ship_type_id = SHIP_TYPE_TO_ID.get(v.get("type", "Other ship types"), 9)
-        flag_iso_id = flag_iso_to_id.get(iso, flag_iso_to_id.get("XX", 0))
-
-        # Pack 11 floats (little-endian)
-        body.extend(struct.pack(
-            "<11f",
-            lat,
-            lng,
-            v.get("co2_total", 0.0) or 0.0,
-            v.get("co2_eu_ets", 0.0) or 0.0,
-            v.get("ets_cost_eur", 0.0) or 0.0,
-            v.get("fuel_consumption_mt", 0.0) or 0.0,
-            v.get("distance_nm", 0.0) or 0.0,
-            v.get("time_at_sea_hours", 0.0) or 0.0,
-            float(ship_type_id),
-            float(flag_iso_id),
-            float(i),  # vessel_index
-        ))
-
-        index_vessels.append({
-            "imo": v.get("imo", ""),
-            "name": v.get("name", ""),
-            "type": v.get("type", ""),
-            "flag_iso": iso,
-            "flag_country": v.get("flag_country", ""),
-            "flag_port": v.get("flag_port", ""),
-            "company_name": v.get("company_name", ""),
-            "technical_efficiency": v.get("technical_efficiency", ""),
-        })
-
-    vessel_count = len(vessels)
-
-    # Write binary file
-    header = struct.pack(
-        "<5I12x",  # 5 uint32s + 12 bytes padding = 32 bytes
-        MAGIC,
-        VERSION,
-        vessel_count,
-        FIELDS_PER_VESSEL,
-        year,
-    )
-    bin_path = out_dir / f"vessels-{year}.bin"
-    with open(bin_path, "wb") as f:
-        f.write(header)
-        f.write(body)
-
-    # Write JSON index
-    index_data = {
-        "vessels": index_vessels,
-        "shipTypes": SHIP_TYPES,
-        "flagIsos": flag_iso_list,
+def publish_year(out, year, entry, vessels, previous):
+    _, version, date, _ = entry["file"].split("-", 3)
+    revision = int(version[1:])
+    counts = Counter(v["registry_iso"] for v in vessels)
+    body = bytearray(HEADER.pack(MAGIC, VERSION, len(vessels), STRIDE, year, revision))
+    rows = []
+    for v in vessels:
+        iso = v["registry_iso"]
+        values = [math.nan if v[k] is None else v[k] for k in METRICS]
+        body.extend(ROW.pack(*position(v["imo"], iso, counts[iso]), *values,
+                             SHIP_TYPE_TO_ID[v["type"]], ISOS.index(iso)))
+        rows.append([v[k] for k in META])
+    index = encode({"version": VERSION, "year": year, "revision": revision, "rows": rows})
+    # Keep workbook numbers as doubles. The browser decompresses once per loaded year.
+    body = gzip.compress(body, compresslevel=6, mtime=0)
+    binary_hash, index_hash = sha(body), sha(index)
+    base = f"{year}-{binary_hash[:10]}{index_hash[:10]}"
+    (out / f"{base}.bin").write_bytes(body)
+    (out / f"{base}.json").write_bytes(index)
+    co2 = {v["imo"]: v["co2"] for v in vessels}
+    shared = previous.keys() & co2.keys()
+    summary = {
+        "year": year, "revision": revision, "generated": datetime.strptime(date, "%d%m%Y").date().isoformat(),
+        "sourceHash": entry["sha256"], "base": base, "binaryHash": binary_hash, "indexHash": index_hash,
+        "full": entry["full"], "partial": entry["partial_reports"], "count": len(vessels),
+        "unmapped": counts["XX"], "co2": math.fsum(co2.values()),
+        "unmappedCo2": math.fsum(v["co2"] for v in vessels if v["registry_iso"] == "XX"),
+        "hasCompany": year >= 2024, "hasEts": year >= 2024,
+        "matched": {"count": len(shared), "prior": math.fsum(previous[i] for i in shared),
+                    "current": math.fsum(co2[i] for i in shared)} if shared else None,
     }
-    idx_path = out_dir / f"index-{year}.json"
-    with open(idx_path, "w") as f:
-        json.dump(index_data, f, separators=(",", ":"))
-
-    # Verify by reading header back
-    with open(bin_path, "rb") as f:
-        h = struct.unpack("<5I", f.read(20))
-    magic_ok = "OK" if h[0] == MAGIC else "FAIL"
-    bin_size = bin_path.stat().st_size
-    idx_size = idx_path.stat().st_size
-    expected_size = 32 + vessel_count * FIELDS_PER_VESSEL * 4
-
-    print(
-        f"  {year}: {vessel_count:,} vessels | "
-        f"bin {bin_size:,}b (expect {expected_size:,}) | "
-        f"idx {idx_size:,}b | "
-        f"magic {magic_ok}"
-    )
-
-    if bin_size != expected_size:
-        print(f"  WARNING: binary size mismatch for {year}!")
+    return summary, co2
 
 
-def main():
-    project_root = Path(__file__).resolve().parent.parent
-    processed_dir = project_root / "data" / "processed"
-    out_dir = project_root / "public" / "data"
-    out_dir.mkdir(parents=True, exist_ok=True)
+def breakdown(vessels, key, categories):
+    grouped = {k: [] for k in categories}
+    for v in vessels:
+        grouped[v[key]].append(v["co2"])
+    return [[len(values), round(math.fsum(values), 5)] for values in grouped.values()]
 
-    # Load centroids
-    centroids_path = out_dir / "geo-centroids.json"
-    if not centroids_path.exists():
-        print("ERROR: Run geo_lookup.py first to generate geo-centroids.json")
+
+def write_history(out, histories):
+    # A lookup downloads just one bucket. Keep reported zeroes and leave absent years out.
+    buckets = [{} for _ in range(32)]
+    for imo, entries in sorted(histories.items()):
+        if any(entry[1] > 0 for entry in entries):
+            buckets[int(imo) % len(buckets)][imo] = entries
+    files = []
+    for bucket in buckets:
+        content = encode(bucket)
+        digest = sha(content)
+        (out / f"history-{digest[:16]}.json").write_bytes(content)
+        files.append(digest)
+    return {"ships": sum(map(len, buckets)), "hashes": files}
+
+
+def build(stage):
+    lock = json.loads((DATA / "sources.json").read_text())
+    raw = DATA / "raw"
+    verify_inputs(lock["years"], raw)
+    out, local = stage / "public", stage / "processed"
+    out.mkdir()
+    local.mkdir()
+    years, previous, histories = [], {}, {}
+    for year, entry in sorted(lock["years"].items()):
+        print(f"Reading {entry['file']}", flush=True)
+        full, partial = parse(raw / entry["file"], int(year))
+        vessels = reconcile(entry, full, partial)
+        for label, rows in (("full", full), ("partial", partial)):
+            if rows:
+                with (local / f"{year}-{label}.jsonl").open("wb") as file:
+                    for row in rows:
+                        file.write(encode(row) + b"\n")
+        annual, previous = publish_year(out, int(year), entry, vessels, previous)
+        annual["byType"] = breakdown(vessels, "type", SHIP_TYPES)
+        annual["byRegistry"] = breakdown(vessels, "registry_iso", ISOS)
+        for ship in full:
+            histories.setdefault(ship["imo"], []).append([
+                int(year), ship["co2"], ship["row"], ship["name"], ship["registry_iso"],
+            ])
+        years.append(annual)
+        print(f"  {len(vessels):,} positive, {annual['unmapped']:,} unmapped, {annual['co2']:,.5f} t CO₂")
+    manifest = {
+        "version": VERSION, "source": lock["source"], "years": years,
+        "shipTypes": SHIP_TYPES, "registries": [{"iso": i, "country": REGISTRIES[i]} for i in ISOS],
+        "history": write_history(out, histories),
+        "binary": "gzip-float64-le", "fields": ["lat", "lng", *METRICS, "type", "registry"], "metadata": META,
+    }
+    (out / "manifest.json").write_bytes(encode(manifest) + b"\n")
+
+
+def install(stage, check):
+    out, local = stage / "public", stage / "processed"
+    if check:
+        for path in out.iterdir():
+            if path.read_bytes() != (PUBLIC / path.name).read_bytes():
+                raise ValueError(f"Release differs at {path.name}")
+        print("Rebuilt public files match byte for byte.")
         return
-
-    with open(centroids_path) as f:
-        centroids = json.load(f)
-
-    # Build sorted flag_iso list from centroids (stable across all years)
-    flag_iso_list = sorted(centroids.keys())
-
-    # Process all years
-    json_files = sorted(processed_dir.glob("*.json"))
-    if not json_files:
-        print(f"ERROR: No JSON files in {processed_dir}")
-        return
-
-    print(f"Building binary data for {len(json_files)} years...")
-    for json_path in json_files:
-        build_year(json_path, centroids, flag_iso_list, out_dir)
-
-    print("Done.")
+    PUBLIC.mkdir(exist_ok=True)
+    (DATA / "processed").mkdir(exist_ok=True)
+    manifest = PUBLIC / "manifest.json"
+    old = json.loads(manifest.read_text()) if manifest.exists() else {}
+    # Write immutable payloads first. Readers switch on the final manifest rename.
+    for path in out.iterdir():
+        if path.name != manifest.name:
+            path.replace(PUBLIC / path.name)
+    for path in local.iterdir():
+        path.replace(DATA / "processed" / path.name)
+    (out / manifest.name).replace(manifest)
+    installed = json.loads(manifest.read_text())
+    current = {row["base"] for row in installed["years"]}
+    for digest in old.get("history", {}).get("hashes", []):
+        if re.fullmatch(r"[a-f0-9]{64}", digest):
+            file = PUBLIC / f"history-{digest[:16]}.json"
+            if digest not in installed["history"]["hashes"]:
+                file.unlink(missing_ok=True)
+    for row in old.get("years", []):
+        if row["base"] not in current and re.fullmatch(r"\d{4}-[a-f0-9]{20}", row["base"]):
+            for ext in (".bin", ".json"):
+                (PUBLIC / (row["base"] + ext)).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Rebuild and compare without installing")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(dir=DATA, prefix=".stage-") as tmp:
+        build(Path(tmp))
+        install(Path(tmp), args.check)

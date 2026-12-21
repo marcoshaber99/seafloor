@@ -1,55 +1,68 @@
-export interface BinaryHeader {
-  magic: number
-  version: number
-  vesselCount: number
-  fieldsPerVessel: number
-  year: number
-}
+import type { Baseline, Comparison } from './comparison'
+import type { RELEASES } from './constants'
 
-export interface VesselIndex {
+export type Release = (typeof RELEASES)[number]
+
+export interface YearData {
+  release: Release
+  buffer: Float64Array
   vessels: VesselMeta[]
-  shipTypes: string[]
-  flagIsos: string[]
 }
 
 export interface VesselMeta {
   imo: string
   name: string
   type: string
-  flag_iso: string
-  flag_country: string
-  flag_port: string
-  company_name: string
-  technical_efficiency: string
+  registry: string | null
+  country: string
+  companyId: string | null
+  company: string | null
+  companyKey: string | null
+  verifier: string | null
+  technical: string | null
+  row: number
+  issues: string[]
 }
 
 export type ColorMode = 'co2' | 'ets' | 'shipType'
 
 export interface Filters {
   shipTypes: Set<number>
-  flagIsos: Set<number>
+  registries: Set<number>
+}
+
+export interface Fleet {
+  count: number
+  co2: number
+  ets: number | null
+  members: Uint32Array
+  mapped: Uint32Array
+  registry: number | null
 }
 
 export interface StoreState {
   year: number
+  requestedYear: number | null
+  loadError: number | null
+  requestedFrom: Baseline | null
+  comparison: Comparison | null
+  data: YearData | null
+  fleet: Fleet | null
   colorMode: ColorMode
+  spotlight: boolean
   filters: Filters
   hoveredIndex: number
-  selectedIndex: number
   autoRotate: boolean
   selectedCompany: string | null
   selectedVessel: number | null
-  binaries: Map<number, Float32Array>
-  indices: Map<number, VesselIndex>
 
+  setScope: (filters: Filters, company?: string, imo?: string) => void
   setAutoRotate: (on: boolean) => void
-  setYear: (year: number) => void
+  setYear: (year: number, followImo?: string, from?: Baseline | null) => Promise<void>
   setColorMode: (mode: ColorMode) => void
+  setSpotlight: (enabled: boolean) => void
   setFilters: (filters: Partial<Filters>) => void
   setHovered: (index: number) => void
-  setSelected: (index: number) => void
   setSelectedCompany: (company: string | null) => void
   setSelectedVessel: (index: number | null) => void
-  setBinary: (year: number, buffer: Float32Array) => void
-  setIndex: (year: number, index: VesselIndex) => void
 }

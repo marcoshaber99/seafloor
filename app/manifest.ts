@@ -7,7 +7,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: 'Seafloor — EU Shipping Emissions Globe',
     short_name: 'Seafloor',
     description:
-      'Interactive 3D globe visualizing seven years of EU shipping emissions data from THETIS-MRV.',
+      'Explore annual EU shipping emissions, vessel reports and inferred registries using THETIS-MRV.',
     start_url: '/',
     display: 'standalone',
     background_color: '#000000',

@@ -1,17 +1,22 @@
 import type { Metadata, Viewport } from 'next'
-import { Inter, JetBrains_Mono } from 'next/font/google'
+import localFont from 'next/font/local'
+import { YEARS, DEFAULT_YEAR, SOURCE } from '@/lib/constants'
 import './globals.css'
 
 const SITE_URL = 'https://seafloor.pages.dev'
 
-const inter = Inter({
-  subsets: ['latin'],
+const description = `Explore EU shipping emissions from ${YEARS[0]} to ${DEFAULT_YEAR} using THETIS-MRV reports. Search ships by IMO and compare emissions by ship type and inferred registry.`
+
+const inter = localFont({
+  src: './fonts/inter-latin.woff2',
+  weight: '100 900',
   variable: '--font-inter',
   display: 'swap',
 })
 
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ['latin'],
+const jetbrainsMono = localFont({
+  src: './fonts/jetbrains-mono-latin.woff2',
+  weight: '100 800',
   variable: '--font-jetbrains',
   display: 'swap',
 })
@@ -19,8 +24,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: 'Seafloor — EU Shipping Emissions Globe',
-  description:
-    'Interactive 3D globe visualizing seven years of EU shipping emissions data (2018–2024) from THETIS-MRV. 12,000+ vessels per year, filterable by ship type, flag state, and emissions metrics.',
+  description,
   applicationName: 'Seafloor',
   authors: [{ name: 'Marco Haber' }],
   creator: 'Marco Haber',
@@ -32,39 +36,21 @@ export const metadata: Metadata = {
     'EU ETS',
     'data visualization',
     '3D globe',
-    'CII rating',
   ],
   openGraph: {
     title: 'Seafloor — EU Shipping Emissions Globe',
-    description:
-      'Interactive 3D globe visualizing seven years of EU shipping emissions data (2018–2024) from THETIS-MRV. 12,000+ vessels per year.',
+    description,
     url: SITE_URL,
     siteName: 'Seafloor',
-    images: [
-      {
-        url: '/og.png',
-        width: 1200,
-        height: 630,
-        alt: 'Seafloor — 3D globe showing EU shipping emissions data points across the world',
-        type: 'image/png',
-      },
-    ],
+    images: [{ url: '/og.png', width: 1200, height: 630, alt: 'Seafloor — EU shipping emissions globe' }],
     locale: 'en_US',
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
+    images: ['/og.png'],
     title: 'Seafloor — EU Shipping Emissions Globe',
-    description:
-      'Interactive 3D globe visualizing seven years of EU shipping emissions data (2018–2024) from THETIS-MRV.',
-    images: [
-      {
-        url: '/og.png',
-        width: 1200,
-        height: 630,
-        alt: 'Seafloor — 3D globe showing EU shipping emissions data points across the world',
-      },
-    ],
+    description,
   },
   robots: {
     index: true,
@@ -116,11 +102,10 @@ export default function RootLayout({
     '@type': 'WebApplication',
     name: 'Seafloor',
     url: SITE_URL,
-    description:
-      'Interactive 3D globe visualizing seven years of EU shipping emissions data (2018–2024) from THETIS-MRV.',
+    description,
     applicationCategory: 'DataVisualization',
     operatingSystem: 'All',
-    browserRequirements: 'Requires JavaScript and WebGL',
+    browserRequirements: 'JavaScript for interactions and WebGL 2 for the globe',
     offers: {
       '@type': 'Offer',
       price: '0',
@@ -133,9 +118,9 @@ export default function RootLayout({
     about: {
       '@type': 'Dataset',
       name: 'THETIS-MRV EU Shipping Emissions',
-      description:
-        'EU shipping emissions data (2018–2024) from the THETIS-MRV monitoring, reporting, and verification system.',
-      temporalCoverage: '2018/2024',
+      description,
+      temporalCoverage: `${YEARS[0]}/${DEFAULT_YEAR}`,
+      url: SOURCE,
       creator: {
         '@type': 'Organization',
         name: 'European Maritime Safety Agency (EMSA)',
