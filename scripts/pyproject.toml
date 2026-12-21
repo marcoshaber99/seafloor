@@ -1,9 +1,6 @@
 [project]
 name = "seafloor-pipeline"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.2.0"
+description = "Build the annual Seafloor release from EMSA THETIS-MRV workbooks"
 requires-python = ">=3.11"
-dependencies = [
-    "openpyxl>=3.1.5",
-    "pandas>=3.0.1",
-]
+dependencies = ["openpyxl==3.1.5"]

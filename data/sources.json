@@ -1,0 +1,127 @@
+{
+  "source": "https://mrv.emsa.europa.eu/#public/emission-report",
+  "years": {
+    "2018": {
+      "file": "2018-v275-29032026-EU MRV Publication of information.xlsx",
+      "sha256": "1af70149bf46b9cb51d8f2290f8715f376cff4a780aa88d954b1d52c746dd28c",
+      "full_sums_t": {
+        "arriving": 47543470.19159997,
+        "at_berth": 8961759.29740001,
+        "between": 46942777.6782999,
+        "co2": 145370591.13660023,
+        "departing": 42453382.20150006
+      },
+      "full": 12260,
+      "positive": 11622,
+      "partial_reports": 0
+    },
+    "2019": {
+      "file": "2019-v228-13082026-EU MRV Publication of information.xlsx",
+      "sha256": "c1d6e0acb281bfebc16d94f5af55dd3f0b646cf5785a42dfd41842cb63523f8b",
+      "full_sums_t": {
+        "arriving": 47853050.39179998,
+        "at_berth": 10682315.924899967,
+        "between": 48687672.54879988,
+        "co2": 147260586.43509975,
+        "departing": 43298132.741799794
+      },
+      "full": 12420,
+      "positive": 12082,
+      "partial_reports": 0
+    },
+    "2020": {
+      "file": "2020-v210-25092026-EU MRV Publication of information.xlsx",
+      "sha256": "43832b3de1c2924861a398705cfd3f47b629b71c270ab418275f60b6ca2dddf5",
+      "full_sums_t": {
+        "arriving": 43259049.50250006,
+        "at_berth": 8406471.115699993,
+        "between": 38442063.96900011,
+        "co2": 129698338.00159949,
+        "departing": 40162809.12359992
+      },
+      "full": 12118,
+      "positive": 11740,
+      "partial_reports": 0
+    },
+    "2021": {
+      "file": "2021-v219-25092026-EU MRV Publication of information.xlsx",
+      "sha256": "abd3c37c4b9f91f1950ec69193cca847ae4c4064fc87fcf896ca3dd7ca3a37a1",
+      "full_sums_t": {
+        "arriving": 44175205.811499916,
+        "at_berth": 8039527.643999993,
+        "between": 33133840.131099977,
+        "co2": 126793427.62959997,
+        "departing": 41467598.45149999
+      },
+      "full": 12485,
+      "positive": 11993,
+      "partial_reports": 0
+    },
+    "2022": {
+      "file": "2022-v241-06022026-EU MRV Publication of information.xlsx",
+      "sha256": "1438ad47b9219888afea2b6115073ca3afec1f10cbc0f7806ed93c5ef57b1d76",
+      "full_sums_t": {
+        "arriving": 47950739.07225978,
+        "at_berth": 8773248.847270008,
+        "between": 36480702.144299865,
+        "co2": 137515500.11821988,
+        "departing": 44237033.697390236
+      },
+      "full": 13474,
+      "positive": 13057,
+      "partial_reports": 0
+    },
+    "2023": {
+      "file": "2023-v92-29092026-EU MRV Publication of information.xlsx",
+      "sha256": "1c1b0421015512e7564ff9dd35a36d0025181c200909a98af87e2ee5943ee2f8",
+      "full_sums_t": {
+        "arriving": 43909717.44592009,
+        "at_berth": 8262226.033510011,
+        "between": 35755130.50312,
+        "co2": 128606605.0820701,
+        "departing": 40607933.73880023
+      },
+      "full": 12829,
+      "positive": 12636,
+      "partial_reports": 0
+    },
+    "2024": {
+      "file": "2024-v258-15122026-EU MRV Publication of information.xlsx",
+      "sha256": "4513f914cda869315c8fff5e2ac76b38e4558a34610934059bc8ba4c07bfac9f",
+      "full_sums_t": {
+        "arriving": 53909410.885539904,
+        "at_berth": 7309956.03670995,
+        "between": 35416269.059610024,
+        "ch4": 65492.71897000003,
+        "co2": 147195716.1255106,
+        "co2e": 151225108.06997034,
+        "departing": 49788815.682979956,
+        "ets": 87578532.34001954,
+        "n2o": 8285.267219999998,
+        "within_ports": 6850525.327589982
+      },
+      "full": 14189,
+      "positive": 12977,
+      "partial_reports": 1027
+    },
+    "2025": {
+      "file": "2025-v116-19122026-EU MRV Publication of information.xlsx",
+      "sha256": "d955a0d78e453a6ec0c750a4144287121f6513e1ac488e70a711c590986f24ae",
+      "full_sums_t": {
+        "arriving": 54312263.237970084,
+        "at_berth": 8348811.180899994,
+        "between": 39130277.2848,
+        "ch4": 86137.33785999978,
+        "co2": 152171583.00756028,
+        "co2e": 156840041.26764047,
+        "departing": 50132749.78954033,
+        "ets": 88848653.89353907,
+        "n2o": 8515.519999999995,
+        "within_ports": 8581155.39553999
+      },
+      "full": 17614,
+      "positive": 15507,
+      "partial_reports": 1536
+    }
+  }
+}

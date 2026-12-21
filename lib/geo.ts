@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { GLOBE_RADIUS } from './constants'
 
 const DEG2RAD = Math.PI / 180
 
@@ -22,3 +23,7 @@ export function latLngToVec3(
 
   return new THREE.Vector3(x, y, z)
 }
+
+// Equirectangular textures put Greenwich at u=.5. The vessel layer places it on +Z.
+// SphereGeometry otherwise places u=.5 on +X.
+export const EARTH_GEOMETRY: [number, number, number, number] = [GLOBE_RADIUS, 192, 128, -Math.PI / 2]

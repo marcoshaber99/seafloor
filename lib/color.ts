@@ -1,9 +1,7 @@
 import { BINARY_FIELDS } from './constants'
 import type { ColorMode } from './types'
 
-// Percentile breakpoints from 2024 THETIS-MRV CO2 distribution (metric tonnes).
-// Each breakpoint maps to an evenly-spaced position on the color ramp,
-// so each color band contains roughly equal numbers of vessels.
+// Keep one fixed tonne scale across years and both CO₂ views.
 const CO2_BREAKPOINTS = [
   { co2: 0,      t: 0.0 },
   { co2: 1800,   t: 0.15 },  // ~p10
@@ -16,14 +14,13 @@ const CO2_BREAKPOINTS = [
 ]
 
 export const CO2_COLORS = [
-  { t: 0.0,  r: 0.15, g: 0.25, b: 0.65 }, // deep blue — lowest emitters
-  { t: 0.15, r: 0.10, g: 0.50, b: 0.80 }, // blue
-  { t: 0.28, r: 0.10, g: 0.70, b: 0.65 }, // teal
-  { t: 0.45, r: 0.20, g: 0.80, b: 0.30 }, // green — median
-  { t: 0.60, r: 0.85, g: 0.80, b: 0.15 }, // yellow
-  { t: 0.75, r: 1.00, g: 0.50, b: 0.10 }, // orange
-  { t: 0.88, r: 1.00, g: 0.20, b: 0.10 }, // red — heavy emitters
-  { t: 1.0,  r: 1.00, g: 0.55, b: 0.55 }, // hot pink — extreme
+  { t: 0.00, r: 0.27, g: 0.55, b: 0.94 },
+  { t: 0.25, r: 0.26, g: 0.81, b: 0.94 },
+  { t: 0.45, r: 0.54, g: 0.94, b: 0.91 },
+  { t: 0.60, r: 1.00, g: 0.91, b: 0.65 },
+  { t: 0.75, r: 1.00, g: 0.63, b: 0.24 },
+  { t: 0.88, r: 1.00, g: 0.37, b: 0.16 },
+  { t: 1.00, r: 1.00, g: 0.19, b: 0.24 },
 ]
 
 function co2ToT(co2: number): number {
@@ -57,7 +54,7 @@ function lerpColors(t: number, stops: typeof CO2_COLORS): [number, number, numbe
   return [last.r, last.g, last.b]
 }
 
-function co2Ramp(co2: number): [number, number, number] {
+export function co2Ramp(co2: number): [number, number, number] {
   return lerpColors(co2ToT(co2), CO2_COLORS)
 }
 
@@ -82,24 +79,12 @@ export const SHIP_TYPE_COLORS: [number, number, number][] = [
 ]
 
 export function co2ToColor(
-  binary: Float32Array,
+  binary: Float64Array,
   offset: number,
   mode: ColorMode,
 ): [number, number, number] {
-  if (mode === 'co2') {
-    return co2Ramp(binary[offset + BINARY_FIELDS.CO2_TOTAL])
+  if (mode !== 'shipType') {
+    return co2Ramp(binary[offset + BINARY_FIELDS[mode]])
   }
-
-  if (mode === 'ets') {
-    const cost = binary[offset + BINARY_FIELDS.ETS_COST]
-    if (cost <= 0) return [0.2, 0.2, 0.3]
-    // Map ETS cost through same percentile approach
-    // ETS range: ~1K to ~9M EUR. Use breakpoints analogous to CO2.
-    const t = co2ToT(cost * 0.08) // rough CO2↔ETS ratio: cost/70 ≈ co2_ets, scale to total
-    return lerpColors(t, CO2_COLORS)
-  }
-
-  const typeId = binary[offset + BINARY_FIELDS.SHIP_TYPE_ID]
-  const idx = Math.min(Math.floor(typeId), SHIP_TYPE_COLORS.length - 1)
-  return SHIP_TYPE_COLORS[idx]
+  return SHIP_TYPE_COLORS[binary[offset + BINARY_FIELDS.type]]
 }

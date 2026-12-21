@@ -1,242 +1,164 @@
 'use client'
 
-import { useEffect, useRef, useState, useMemo, useCallback } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import { ShipHistory } from './ShipHistory'
+import type { Ranking } from '@/lib/fleet'
+import { X } from 'lucide-react'
 import { useStore } from '@/lib/store'
-import { FIELDS_PER_VESSEL, BINARY_FIELDS } from '@/lib/constants'
-import { formatCO2, formatEUR } from '@/lib/format'
+import { BINARY_FIELDS as F, FIELDS_PER_VESSEL } from '@/lib/constants'
+import { changePct, formatCO2, formatCount, signedCO2 } from '@/lib/format'
 
-export function VesselCard() {
-  const hoveredIndex = useStore((s) => s.hoveredIndex)
-  const selectedIndex = useStore((s) => s.selectedIndex)
-  const selectedVessel = useStore((s) => s.selectedVessel)
-  const year = useStore((s) => s.year)
-  const binary = useStore((s) => s.binaries.get(s.year))
-  const index = useStore((s) => s.indices.get(s.year))
+function Measure({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="flex justify-between gap-3">
+      <dt className="text-white/65">{label}</dt>
+      <dd className="font-mono">{Number.isFinite(value) ? formatCO2(value) : '—'}</dd>
+    </div>
+  )
+}
 
-  const cardRef = useRef<HTMLDivElement>(null)
-  const mouseRef = useRef({ x: 0, y: 0 })
-  const [pinnedPos, setPinnedPos] = useState<{ x: number; y: number } | null>(null)
-  const [cardPos, setCardPos] = useState({ x: 0, y: 0 })
-  const [cardSize, setCardSize] = useState({ w: 240, h: 160 })
-  const prevSelectedRef = useRef(-1)
+function placeCard(node: HTMLElement, x: number, y: number) {
+  const left = x + 20 + node.offsetWidth < window.innerWidth ? x + 20 : x - node.offsetWidth - 20
+  const top = Math.min(y + 16, window.innerHeight - node.offsetHeight - 12)
+  node.style.transform = 'translate(' + Math.max(12, left) + 'px,' + Math.max(12, top) + 'px)'
+}
 
-  // Track mouse position
+export function VesselCard({ ranking }: { ranking: Ranking | null }) {
+  const mode = useStore((s) => s.colorMode)
+  const pointer = useRef({ x: 0, y: 0 })
+  const hovered = useStore((s) => s.hoveredIndex)
+  const selected = useStore((s) => s.selectedVessel)
+  const data = useStore((s) => s.data)
+  const comparison = useStore((s) => s.comparison)
+  const card = useRef<HTMLElement>(null)
+  const pinned = selected !== null
+  const i = selected ?? hovered
+  const ship = data?.vessels[i]
+
   useEffect(() => {
-    function onMove(e: MouseEvent) {
-      mouseRef.current = { x: e.clientX, y: e.clientY }
+    if (pinned) return
+    const move = (event: PointerEvent) => {
+      pointer.current.x = event.clientX
+      pointer.current.y = event.clientY
+      if (card.current) placeCard(card.current, event.clientX, event.clientY)
     }
-    window.addEventListener('mousemove', onMove)
-    return () => window.removeEventListener('mousemove', onMove)
-  }, [])
+    window.addEventListener('pointermove', move, true)
+    return () => window.removeEventListener('pointermove', move, true)
+  }, [pinned])
 
-  // Track card dimensions
-  useEffect(() => {
-    const card = cardRef.current
-    if (!card) return
+  useLayoutEffect(() => {
+    if (!pinned && card.current) placeCard(card.current, pointer.current.x, pointer.current.y)
+  }, [pinned, hovered])
 
-    const ro = new ResizeObserver(([entry]) => {
-      const { width, height } = entry.contentRect
-      setCardSize({ w: Math.ceil(width), h: Math.ceil(height) })
-    })
-    ro.observe(card)
-    return () => ro.disconnect()
-  }, [])
+  if (!ship || !data) return null
+  const offset = i * FIELDS_PER_VESSEL
+  const value = (key: keyof typeof F) => data.buffer[offset + F[key]]
+  const estimatedNm = value('kg_per_nm') > 0 ? 1000 * value('co2') / value('kg_per_nm') : null
+  const { year, revision, hasEts } = data.release
 
-  // Pin position when selection changes from -1 to a value
-  useEffect(() => {
-    if (selectedIndex >= 0 && prevSelectedRef.current < 0) {
-      setPinnedPos({ ...mouseRef.current })
-    } else if (selectedIndex < 0) {
-      setPinnedPos(null)
-    }
-    prevSelectedRef.current = selectedIndex
-  }, [selectedIndex])
+  const metric = mode === 'ets' && !comparison ? 'ets' : 'co2'
+  const prior = comparison?.base.vessels[comparison.priorIndex[i]]
+  const start = comparison?.base.release.year
+  const delta = comparison?.delta[i] ?? 0
+  const change = comparison && prior && (
+    <div className={'flex items-baseline justify-between gap-1 font-mono ' +
+      (delta > 0 ? 'text-[#ffab70]' : delta < 0 ? 'text-[#76e6ff]' : 'text-white')}>
+      <span>{signedCO2(delta)} CO₂</span><span>{changePct(value('co2'), comparison.before[i])}</span>
+    </div>
+  )
+  const rank = ranking && ranking.ranks[i] > 0 && (
+    <span className="font-mono text-[10px] text-sky-200">
+      #{formatCount(ranking.ranks[i])} of {formatCount(ranking.order.length)}
+    </span>
+  )
 
-  // Year change clears interaction state via store's setYear action
-
-  // Dismiss on Escape — only vessel card from globe click, not search selection
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      const s = useStore.getState()
-      if (e.key === 'Escape' && s.selectedIndex >= 0 && s.selectedVessel === null) {
-        e.stopImmediatePropagation()
-        s.setSelected(-1)
-      }
-    }
-    window.addEventListener('keydown', onKey, { capture: true })
-    return () => window.removeEventListener('keydown', onKey, { capture: true })
-  }, [])
-
-  // Build reverse lookup: vesselIndex → binary offset
-  const vesselOffsetMap = useMemo(() => {
-    if (!binary) return null
-    const map = new Map<number, number>()
-    const count = binary.length / FIELDS_PER_VESSEL
-    for (let i = 0; i < count; i++) {
-      const offset = i * FIELDS_PER_VESSEL
-      const vesselIdx = binary[offset + BINARY_FIELDS.VESSEL_INDEX]
-      map.set(vesselIdx, offset)
-    }
-    return map
-  }, [binary])
-
-  const isFromSearch = selectedVessel !== null
-  const activeIndex = selectedIndex >= 0 ? selectedIndex : hoveredIndex
-  const isPinned = selectedIndex >= 0
-
-  const meta = activeIndex >= 0 && index ? index.vessels[activeIndex] : null
-  const binaryOffset = activeIndex >= 0 && vesselOffsetMap ? vesselOffsetMap.get(activeIndex) : undefined
-
-  const co2Total = binaryOffset !== undefined && binary ? binary[binaryOffset + BINARY_FIELDS.CO2_TOTAL] : null
-  const etsCost = binaryOffset !== undefined && binary ? binary[binaryOffset + BINARY_FIELDS.ETS_COST] : null
-
-  // Update card position (hover follows mouse, pinned stays fixed, search uses fixed position)
-  useEffect(() => {
-    if (isFromSearch || isPinned || activeIndex < 0) return
-
-    let raf = 0
-    function tick() {
-      setCardPos({ x: mouseRef.current.x, y: mouseRef.current.y })
-      raf = requestAnimationFrame(tick)
-    }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
-  }, [isFromSearch, isPinned, activeIndex])
-
-  // Clamp card to viewport
-  const clampedPos = useMemo(() => {
-    const base = isPinned && pinnedPos ? pinnedPos : cardPos
-    const cw = cardSize.w
-    const ch = cardSize.h
-    const offset = 16
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 1920
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 1080
-
-    let x = base.x + offset
-    let y = base.y - ch - offset
-    const bottomClear = 100
-
-    if (x + cw > vw) x = base.x - cw - offset
-    if (y < 0) y = base.y + offset
-    if (x < 0) x = offset
-    if (y + ch > vh - bottomClear) y = vh - ch - bottomClear
-
-    return { x, y }
-  }, [isPinned, pinnedPos, cardPos, cardSize])
-
-  const dismiss = useCallback(() => {
-    const s = useStore.getState()
-    if (s.selectedVessel !== null) {
-      s.setSelectedVessel(null)
-    } else {
-      s.setSelected(-1)
-    }
-  }, [])
-
-  if (activeIndex < 0 || !meta) return null
-
-  if (isFromSearch) {
-    return (
-      <div
-        ref={cardRef}
-        className="pointer-events-auto fixed top-[16rem] right-3 z-50 min-w-[220px] max-w-[calc(100vw-1.5rem)] rounded-xl border border-white/[0.08] bg-white/[0.06] px-4 py-3 shadow-[0_8px_32px_rgba(0,0,0,0.5)] backdrop-blur-xl sm:top-20 sm:right-6 sm:max-w-[320px]"
-      >
-        <div className="flex items-start gap-3">
-          <div className="min-w-0 shrink">
-            <div className="text-[15px] font-semibold leading-snug text-white">{meta.name}</div>
-          </div>
-          <span className="ml-auto mt-0.5 shrink-0 font-mono text-[11px] tabular-nums text-white/30">
-            IMO {meta.imo}
-          </span>
-          <button
-            onClick={dismiss}
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white/40 transition-colors hover:bg-white/10 hover:text-white/80"
-          >
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <line x1="1" y1="1" x2="9" y2="9" />
-              <line x1="9" y1="1" x2="1" y2="9" />
-            </svg>
-          </button>
+  if (!pinned) return (
+    <aside ref={card} aria-label="Vessel summary"
+      className="pointer-events-none fixed left-0 top-0 z-[65] hidden w-56 rounded-lg border border-white/10 bg-[#040c12]/95 px-3 py-2.5 text-xs text-white shadow-xl md:block">
+      <div className="truncate font-medium">{ship.name}</div>
+      <div className="mt-0.5 truncate text-[11px] text-white/65">{ship.type} · {ship.country}</div>
+      {comparison && prior ? <div className="mt-2">
+        {change}
+        <div className="mt-1 flex justify-between font-mono text-[10px] text-white/75">
+          <span>{start} · {formatCO2(comparison.before[i])}</span>
+          <span>{year} · {formatCO2(value('co2'))}</span>
         </div>
-
-        {meta.company_name && (
-          <div className="mt-1 truncate text-xs text-white/50">{meta.company_name}</div>
-        )}
-        <div className="mt-0.5 text-xs text-white/40">
-          {meta.type} · {meta.flag_country}
-        </div>
-
-        {co2Total !== null && (
-          <>
-            <div className="my-2 border-t border-white/[0.08]" />
-            <div className="flex items-baseline justify-between text-xs">
-              <span className="text-white/50">CO₂ Total</span>
-              <span className="font-mono tabular-nums text-white">{formatCO2(co2Total)}</span>
-            </div>
-            {year === 2024 && etsCost !== null && etsCost > 0 && (
-              <div className="mt-1 flex items-baseline justify-between text-xs">
-                <span className="text-white/50">EU ETS Cost <span className="text-[10px] text-white/30">(full rate)</span></span>
-                <span className="font-mono tabular-nums text-white">{formatEUR(etsCost)}</span>
-              </div>
-            )}
-          </>
-        )}
-      </div>
-    )
-  }
+      </div> : <div className="mt-2 flex items-baseline justify-between gap-1">
+        <span className="font-mono text-[11px]">{formatCO2(value(metric))} {metric === 'ets' ? 'ETS' : 'CO₂'}</span>
+        {rank}
+      </div>}
+    </aside>
+  )
 
   return (
-    <div
-      ref={cardRef}
-      className="pointer-events-auto fixed z-50 min-w-[220px] max-w-[calc(100vw-1.5rem)] rounded-xl border border-white/[0.08] bg-white/[0.06] px-4 py-3 shadow-[0_8px_32px_rgba(0,0,0,0.5)] backdrop-blur-xl sm:max-w-[320px]"
-      style={{
-        left: clampedPos.x,
-        top: clampedPos.y,
-        pointerEvents: isPinned ? 'auto' : 'none',
-      }}
-    >
-      <div className="flex items-start gap-3">
-        <div className="min-w-0 shrink">
-          <div className="text-[15px] font-semibold leading-snug text-white">{meta.name}</div>
-        </div>
-        <span className="ml-auto mt-0.5 shrink-0 font-mono text-[11px] tabular-nums text-white/30">
-          IMO {meta.imo}
-        </span>
-        {isPinned && (
-          <button
-            onClick={dismiss}
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white/40 transition-colors hover:bg-white/10 hover:text-white/80"
-          >
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <line x1="1" y1="1" x2="9" y2="9" />
-              <line x1="9" y1="1" x2="1" y2="9" />
-            </svg>
-          </button>
-        )}
+    <aside key={ship.imo} aria-label="Vessel report"
+      className="dark-scroll fixed right-3 bottom-32 z-[60] max-h-[calc(100dvh-18rem)] w-[min(320px,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border border-white/10 bg-[#050e14]/95 px-4 py-3 text-xs text-white shadow-2xl backdrop-blur-md md:right-6 md:bottom-auto md:top-20 md:max-h-[calc(100dvh-12rem)]">
+      <div className="flex items-start gap-2">
+        <h2 className="min-w-0 flex-1 text-[15px] font-semibold leading-snug wrap-break-word">{ship.name}</h2>
+        <span className="mt-0.5 font-mono text-[11px] text-white/60">IMO {ship.imo}</span>
+        <button aria-label="Close vessel report" className="p-0.5 text-white/75 hover:text-white"
+            onClick={() => useStore.getState().setSelectedVessel(null)}><X size={14} /></button>
       </div>
-
-      {meta.company_name && (
-        <div className="mt-1 truncate text-xs text-white/50">{meta.company_name}</div>
-      )}
-      <div className="mt-0.5 text-xs text-white/40">
-        {meta.type} · {meta.flag_country}
+      <p className="mt-1 text-white/65">{ship.type} · {ship.country}</p>
+      {ship.company && <p className="mt-1 text-sky-200/90">{ship.company}</p>}
+      {prior && (prior.name !== ship.name || prior.country !== ship.country) &&
+        <p className="mt-1 text-white/65">{start} · {prior.name} · {prior.country}</p>}
+      {prior?.company && prior.companyId !== ship.companyId &&
+        <p className="mt-1 text-white/65">{start} · {prior.company}</p>}
+      {change && <div className="mt-3 border-t border-white/10 pt-2">{change}</div>}
+      <dl className="mt-3 space-y-1 border-t border-white/10 pt-2">
+        {comparison && prior && <Measure label={start + ' total CO₂'} value={comparison.before[i]} />}
+        <Measure label={year + ' total CO₂'} value={value('co2')} />
+        {hasEts && <Measure label="Reported ETS CO₂" value={value('ets')} />}
+      </dl>
+      <div className="mt-1 flex items-baseline justify-between text-white/65">
+        <span>{metric === 'ets' ? 'ETS CO₂' : 'CO₂'} rank in this fleet</span>{rank}
       </div>
-
-      {co2Total !== null && (
-        <>
-          <div className="my-2 border-t border-white/[0.08]" />
-          <div className="flex items-baseline justify-between text-xs">
-            <span className="text-white/50">CO₂ Total</span>
-            <span className="font-mono tabular-nums text-white">{formatCO2(co2Total)}</span>
+      <ShipHistory imo={ship.imo} year={year} />
+      {ship.issues.includes('ets_above_co2') &&
+        <p className="mt-2 text-amber-200">The source reports ETS CO₂ above total CO₂.</p>}
+      <div className="mt-3 space-y-1 border-t border-white/10 pt-2 text-white/70">
+        <p>Port of registry · {ship.registry || 'Unavailable'}</p>
+        <p>{Number.isNaN(value('lat')) ? 'Registry unmapped' : 'Inferred registry · ' + ship.country}</p>
+        {ship.company && <p>Reporting company ID · {ship.companyId ?? 'Unavailable'}</p>}
+        {ship.verifier && <p>Verifier · {ship.verifier}</p>}
+      </div>
+      <details className="mt-3 border-t border-white/10 pt-2">
+        <summary className="cursor-pointer text-sky-200">Operations and emissions</summary>
+        <dl className="mt-3 space-y-1.5">
+          <Measure label="Fuel consumed" value={value('fuel')} />
+          <div className="flex justify-between">
+            <dt className="text-white/65">Time at sea</dt>
+            <dd className="font-mono">{ship.issues.includes('excess_hours') ? 'Exceeds year' :
+              Number.isFinite(value('hours')) ? formatCount(value('hours')) + ' h' : '—'}</dd>
           </div>
-          {year === 2024 && etsCost !== null && etsCost > 0 && (
-            <div className="mt-1 flex items-baseline justify-between text-xs">
-              <span className="text-white/50">EU ETS Cost <span className="text-[10px] text-white/30">(full rate)</span></span>
-              <span className="font-mono tabular-nums text-white">{formatEUR(etsCost)}</span>
-            </div>
+          <div className="flex justify-between">
+            <dt className="text-white/65">Estimated distance</dt>
+            <dd className="font-mono">{estimatedNm ? formatCount(estimatedNm) + ' nmi' : '—'}</dd>
+          </div>
+          {hasEts && (
+            <>
+              <Measure label="Methane (CH₄)" value={value('ch4')} />
+              <Measure label="Nitrous oxide (N₂O)" value={value('n2o')} />
+              <Measure label="Total CO₂ equivalent" value={value('co2e')} />
+            </>
           )}
-        </>
-      )}
-    </div>
+        </dl>
+        <h3 className="mt-3 mb-2 font-semibold">CO₂ by voyage and port</h3>
+        <dl className="space-y-1">
+          <Measure label="Between covered ports" value={value('between')} />
+          <Measure label="Departing" value={value('departing')} />
+          <Measure label="Arriving" value={value('arriving')} />
+          <Measure label="At berth" value={value('at_berth')} />
+          {hasEts && <Measure label="Within ports" value={value('within_ports')} />}
+        </dl>
+        <p className="mt-2 text-[11px] leading-relaxed text-white/60">
+          Distance uses the reported CO₂ per nautical mile. Port figures can overlap.
+        </p>
+        {ship.technical && <p className="mt-2 text-white/70">Technical efficiency · {ship.technical}</p>}
+      </details>
+      <p className="mt-3 font-mono text-[10px] text-white/55">THETIS-MRV · {year} v{revision} · Full report row {ship.row}</p>
+      {comparison && prior && <p className="font-mono text-[10px] text-white/55">THETIS-MRV · {start} v{comparison.base.release.revision} · Full report row {prior.row}</p>}
+    </aside>
   )
 }

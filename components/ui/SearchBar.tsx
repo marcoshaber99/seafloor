@@ -1,10 +1,15 @@
 'use client'
 
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
+import { Search } from 'lucide-react'
+import { matchesFilters } from '@/lib/fleet'
 import { useStore } from '@/lib/store'
 
 interface CompanyResult {
   kind: 'company'
+  key: string
+  id: string | null
+  aliases: Set<string>
   name: string
   count: number
 }
@@ -20,9 +25,10 @@ interface VesselResult {
 type SearchResult = CompanyResult | VesselResult
 
 export function SearchBar() {
-  const index = useStore((s) => s.indices.get(s.year))
+  const index = useStore((s) => s.data)
+  const comparison = useStore((s) => s.comparison)
+  const filters = useStore((s) => s.filters)
   const selectedCompany = useStore((s) => s.selectedCompany)
-  const selectedVessel = useStore((s) => s.selectedVessel)
   const setSelectedCompany = useStore((s) => s.setSelectedCompany)
   const setSelectedVessel = useStore((s) => s.setSelectedVessel)
 
@@ -33,18 +39,25 @@ export function SearchBar() {
   const listRef = useRef<HTMLDivElement>(null)
 
   const companies = useMemo(() => {
-    if (!index) return []
-    const map = new Map<string, number>()
-    for (const v of index.vessels) {
-      map.set(v.company_name, (map.get(v.company_name) ?? 0) + 1)
+    if (!index?.release.hasCompany || (comparison && !comparison.base.release.hasCompany)) return []
+    const map = new Map<string, CompanyResult>()
+    for (const [i, v] of index.vessels.entries()) {
+      if (!v.companyKey || !v.company || (comparison && !v.companyId)) continue
+      const item = map.get(v.companyKey) ?? {
+        kind: 'company', key: v.companyKey, id: v.companyId, name: v.company, aliases: new Set<string>(), count: 0,
+      }
+      item.aliases.add(v.company.toLowerCase())
+      if (comparison) {
+        const prior = comparison.base.vessels[comparison.priorIndex[i]]
+        if (prior?.companyKey === v.companyKey) {
+          item.count++
+          if (prior.company) item.aliases.add(prior.company.toLowerCase())
+        }
+      } else if (matchesFilters(index, i, filters)) item.count++
+      map.set(v.companyKey, item)
     }
-    const entries: CompanyResult[] = []
-    for (const [name, count] of map) {
-      entries.push({ kind: 'company', name, count })
-    }
-    entries.sort((a, b) => b.count - a.count)
-    return entries
-  }, [index])
+    return [...map.values()].sort((a, b) => b.count - a.count)
+  }, [index, filters, comparison])
 
   const results = useMemo<SearchResult[]>(() => {
     const q = query.trim()
@@ -52,14 +65,17 @@ export function SearchBar() {
     const ql = q.toLowerCase()
 
     const companyMatches = companies
-      .filter((c) => c.name.toLowerCase().includes(ql))
+      .filter((c) => c.count && (c.id?.toLowerCase().includes(ql) ||
+        [...c.aliases].some((alias) => alias.includes(ql))))
       .slice(0, 5)
 
     const isNumeric = /^\d+$/.test(q)
     const vesselMatches: VesselResult[] = []
     for (let i = 0; i < index.vessels.length && vesselMatches.length < 5; i++) {
+      if (comparison ? comparison.priorIndex[i] === -1 : !matchesFilters(index, i, filters)) continue
       const v = index.vessels[i]
-      const nameMatch = v.name.toLowerCase().includes(ql)
+      const prior = comparison?.base.vessels[comparison.priorIndex[i]]
+      const nameMatch = v.name.toLowerCase().includes(ql) || prior?.name.toLowerCase().includes(ql)
       const imoMatch = isNumeric && v.imo.startsWith(q)
       if (nameMatch || imoMatch) {
         vesselMatches.push({
@@ -73,7 +89,7 @@ export function SearchBar() {
     }
 
     return [...companyMatches, ...vesselMatches]
-  }, [query, companies, index])
+  }, [query, companies, index, filters, comparison])
 
   const companyCount = useMemo(
     () => results.filter((r) => r.kind === 'company').length,
@@ -81,8 +97,8 @@ export function SearchBar() {
   )
 
   const selectCompany = useCallback(
-    (name: string) => {
-      setSelectedCompany(name)
+    (key: string) => {
+      setSelectedCompany(key)
       setQuery('')
       setOpen(false)
       setActiveIdx(-1)
@@ -104,20 +120,27 @@ export function SearchBar() {
 
   const clear = useCallback(() => {
     setSelectedCompany(null)
-    setSelectedVessel(null)
     setQuery('')
     setOpen(false)
     setActiveIdx(-1)
-  }, [setSelectedCompany, setSelectedVessel])
+  }, [setSelectedCompany])
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key !== 'Escape') return
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey &&
+          !(e.target as HTMLElement).closest?.('input, textarea, select, dialog, [contenteditable]') &&
+          inputRef.current?.offsetWidth && !document.querySelector('[aria-expanded="true"]')) {
+        e.preventDefault()
+        inputRef.current.focus()
+        return
+      }
+      if (e.key !== 'Escape' || e.defaultPrevented || (e.target as HTMLElement).closest?.('dialog') ||
+        document.querySelector('[aria-expanded="true"]')) return
       const s = useStore.getState()
       if (!s.selectedCompany && s.selectedVessel === null) return
-      if (s.selectedIndex >= 0 && s.selectedVessel === null) return
       e.preventDefault()
-      clear()
+      if (s.selectedVessel !== null) s.setSelectedVessel(null)
+      else clear()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -133,7 +156,7 @@ export function SearchBar() {
     } else if (e.key === 'Enter' && activeIdx >= 0 && results[activeIdx]) {
       e.preventDefault()
       const r = results[activeIdx]
-      if (r.kind === 'company') selectCompany(r.name)
+      if (r.kind === 'company') selectCompany(r.key)
       else selectVessel(r.index)
     } else if (e.key === 'Escape') {
       e.preventDefault()
@@ -154,20 +177,14 @@ export function SearchBar() {
     }
   }, [activeIdx])
 
-  const selectionLabel = selectedCompany
-    ? selectedCompany
-    : selectedVessel !== null && index
-      ? index.vessels[selectedVessel]?.name ?? null
-      : null
+  const selectionLabel = companies.find((company) => company.key === selectedCompany)?.name
+  const prompt = companies.length ? 'Search ship, company or IMO' : 'Search ship or IMO'
 
   return (
-    <div
-      className="intro-panel pointer-events-none fixed inset-x-0 top-[12.5rem] z-50 flex justify-center sm:top-6"
-      style={{ '--intro-delay': '1.9s', '--intro-y': '-8px' } as React.CSSProperties}
-    >
+    <div className="flex min-w-0 flex-1 justify-end md:flex-none">
       {selectionLabel ? (
-        <div className="pointer-events-auto flex items-center gap-2 rounded-2xl border border-white/[0.08] bg-white/[0.06] px-4 py-2.5 shadow-[0_8px_32px_rgba(0,0,0,0.5)] backdrop-blur-xl">
-          <span className="max-w-[260px] truncate text-sm font-medium text-white sm:max-w-[320px]">
+        <div className="pointer-events-auto flex h-10 w-full max-w-full items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#091117]/80 px-3 backdrop-blur-md">
+          <span className="max-w-[260px] truncate text-sm font-medium text-white md:max-w-[155px] lg:max-w-[260px]">
             {selectionLabel}
           </span>
           <button
@@ -181,8 +198,12 @@ export function SearchBar() {
           </button>
         </div>
       ) : (
-        <div className="pointer-events-auto relative w-[calc(100vw-2rem)] max-w-[340px]">
-          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.06] shadow-[0_8px_32px_rgba(0,0,0,0.5)] backdrop-blur-xl">
+        <div className={'pointer-events-auto relative w-full motion-safe:transition-[width] motion-safe:duration-300 ' +
+          (open || query ? 'md:w-[280px]' : 'md:w-[92px]')}>
+          <div className={'relative rounded-lg border border-white/10 bg-[#091117]/85 backdrop-blur-md transition-colors ' +
+            (!open && !query ? 'md:border-transparent md:bg-[#03080c]/40 md:hover:bg-white/10' : '')}>
+            <Search size={15} strokeWidth={1.6} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/80" />
+            {!open && !query && <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-9 hidden items-center text-xs font-medium text-white/80 md:flex">Search</span>}
             <input
               ref={inputRef}
               type="text"
@@ -197,39 +218,44 @@ export function SearchBar() {
                 setTimeout(() => setOpen(false), 150)
               }}
               onKeyDown={onInputKeyDown}
-              placeholder="Search vessels, companies, or IMO..."
-              className="w-full bg-transparent px-4 py-2.5 text-sm text-white placeholder-white/30 outline-none"
+              placeholder={prompt}
+              aria-label={prompt}
+              aria-keyshortcuts="/"
+              title={prompt + ' · /'}
+              disabled={!index}
+              className={'h-[38px] w-full rounded-lg bg-transparent pr-2 pl-9 text-xs text-white placeholder-white/60 focus-visible:outline-sky-200/60 md:text-[13px] ' +
+                (!open && !query ? 'md:cursor-pointer md:placeholder-transparent' : '')}
             />
           </div>
 
           {open && query.trim().length > 0 && (
             <div
               ref={listRef}
-              className="dark-scroll absolute inset-x-0 top-full mt-1.5 max-h-[280px] overflow-y-auto rounded-2xl border border-white/[0.08] bg-black/80 shadow-[0_8px_32px_rgba(0,0,0,0.5)] backdrop-blur-xl sm:max-h-[360px]"
+              className="dark-scroll absolute left-0 bottom-full mb-1.5 w-[calc(100vw-1.5rem)] max-h-[min(280px,50dvh)] md:bottom-auto md:top-full md:mt-1.5 md:w-full overflow-y-auto rounded-2xl border border-white/[0.08] bg-black/80 backdrop-blur-md md:max-h-[360px]"
             >
               {results.length > 0 ? (
                 <>
                   {companyCount > 0 && (
-                    <div className="px-4 pt-2.5 pb-1 text-[11px] font-medium uppercase tracking-wider text-white/25">
-                      Companies
+                    <div className="px-4 pt-2.5 pb-1 text-[11px] font-medium uppercase tracking-wider text-white/65">
+                      Reporting companies
                     </div>
                   )}
                   {results.map((r, i) => {
                     if (r.kind === 'company') {
                       return (
                         <button
-                          key={`c-${r.name}`}
+                          key={`c-${r.key}`}
                           data-result
                           onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => selectCompany(r.name)}
+                          onClick={() => selectCompany(r.key)}
                           className={`flex w-full items-baseline justify-between gap-3 px-4 py-2 text-left transition-colors ${
                             i === activeIdx
                               ? 'bg-white/10 text-white'
                               : 'text-white/70 hover:bg-white/5 hover:text-white'
                           }`}
                         >
-                          <span className="min-w-0 truncate text-sm">{r.name}</span>
-                          <span className="shrink-0 font-mono text-xs tabular-nums text-white/30">
+                          <span className="min-w-0 truncate text-sm">{r.name} <span className="text-xs text-white/50">{r.id ?? 'Name only'}</span></span>
+                          <span className="shrink-0 font-mono text-xs tabular-nums text-white/60">
                             {r.count}
                           </span>
                         </button>
@@ -238,7 +264,7 @@ export function SearchBar() {
                     return null
                   })}
                   {results.some((r) => r.kind === 'vessel') && (
-                    <div className={`px-4 pb-1 text-[11px] font-medium uppercase tracking-wider text-white/25 ${companyCount > 0 ? 'mt-1 border-t border-white/[0.06] pt-2.5' : 'pt-2.5'}`}>
+                    <div className={`px-4 pb-1 text-[11px] font-medium uppercase tracking-wider text-white/65 ${companyCount > 0 ? 'mt-1 border-t border-white/[0.06] pt-2.5' : 'pt-2.5'}`}>
                       Vessels
                     </div>
                   )}
@@ -258,9 +284,9 @@ export function SearchBar() {
                         >
                           <div className="min-w-0">
                             <span className="truncate text-sm">{r.name}</span>
-                            <span className="ml-2 text-xs text-white/30">{r.type}</span>
+                            <span className="ml-2 text-xs text-white/60">{r.type}</span>
                           </div>
-                          <span className="shrink-0 font-mono text-[11px] tabular-nums text-white/25">
+                          <span className="shrink-0 font-mono text-[11px] tabular-nums text-white/65">
                             {r.imo}
                           </span>
                         </button>
@@ -270,7 +296,7 @@ export function SearchBar() {
                   })}
                 </>
               ) : (
-                <div className="px-4 py-3 text-sm text-white/30">No results found</div>
+                <div className="px-4 py-3 text-sm text-white/60">{comparison ? 'No match in both years' : 'No results found'}</div>
               )}
             </div>
           )}

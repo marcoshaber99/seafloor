@@ -1,36 +1,16 @@
+import manifest from '@/public/data/manifest.json'
+
+export const RELEASES = manifest.years
+export const YEARS = RELEASES.map((r) => r.year)
+export const DEFAULT_YEAR = YEARS[YEARS.length - 1]
+export const MAX_VESSELS = Math.max(...RELEASES.map((r) => r.count))
+export const REGISTRIES = manifest.registries
+export const SHIP_TYPES = manifest.shipTypes
+export const SOURCE = manifest.source
 export const GLOBE_RADIUS = 100
-
-export const MAX_VESSELS = 14_000
-
-export const FIELDS_PER_VESSEL = 11
-
 export const HEADER_BYTES = 32
-
-export const MAGIC = 0x53464c52 // "SFLR"
-
-export const YEAR_RANGE = [2018, 2024] as const
-
-export const DEFAULT_YEAR = 2024
-
-export const SHIP_TYPES = [
-  'Bulk carrier',
-  'Chemical tanker',
-  'Combination carrier',
-  'Container ship',
-  'Container/ro-ro cargo ship',
-  'Gas carrier',
-  'General cargo ship',
-  'LNG carrier',
-  'Oil tanker',
-  'Other ship types',
-  'Other ship types (Offshore)',
-  'Passenger ship',
-  'Passenger ship (Cruise Passenger ship)',
-  'Refrigerated cargo carrier',
-  'Ro-pax ship',
-  'Ro-ro ship',
-  'Vehicle carrier',
-] as const
+export const MAGIC = 0x53464c52
+export const VERSION = 3
 
 export const SHORT_TYPE_LABELS = [
   'Bulk carrier',
@@ -53,15 +33,17 @@ export const SHORT_TYPE_LABELS = [
 ] as const
 
 export const BINARY_FIELDS = {
-  LAT: 0,
-  LNG: 1,
-  CO2_TOTAL: 2,
-  CO2_EU_ETS: 3,
-  ETS_COST: 4,
-  FUEL: 5,
-  DISTANCE: 6,
-  TIME_AT_SEA: 7,
-  SHIP_TYPE_ID: 8,
-  FLAG_ISO_ID: 9,
-  VESSEL_INDEX: 10,
+  lat: 0, lng: 1, co2: 2, ets: 3, fuel: 4, hours: 5, kg_per_nm: 6,
+  between: 7, departing: 8, arriving: 9, at_berth: 10, within_ports: 11,
+  ch4: 12, n2o: 13, co2e: 14, type: 15, registry: 16,
 } as const
+export const FIELDS_PER_VESSEL = Object.keys(BINARY_FIELDS).length
+
+if (manifest.version !== VERSION || manifest.binary !== 'gzip-float64-le' ||
+    manifest.fields.join() !== Object.keys(BINARY_FIELDS).join() ||
+    manifest.metadata.join() !== 'imo,name,registry,company_id,company,verifier,technical,row,issues' ||
+    SHIP_TYPES.length !== SHORT_TYPE_LABELS.length) {
+  throw new Error('Unsupported Seafloor data format')
+}
+
+export const HISTORY = manifest.history

@@ -41,8 +41,9 @@ yarn-error.log*
 next-env.d.ts
 
 # Data files (too large for git, download from EMSA)
-data/raw/
-data/processed/*.json
+/data/raw/
+/data/processed/
+/data/.stage-*/
 
 # Python
 .venv/
@@ -57,3 +58,4 @@ plans/
 
 # Python lock
 uv.lock
+!/scripts/uv.lock

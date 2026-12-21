@@ -1,40 +1,59 @@
 'use client'
 
-import { useMemo } from 'react'
-import ThreeGlobe from 'three-globe'
-import * as THREE from 'three'
+import { useLayoutEffect, useMemo, useRef } from 'react'
+import { useFrame, useLoader, useThree } from '@react-three/fiber'
+import { RedFormat, RepeatWrapping, TextureLoader, type ShaderMaterial } from 'three'
+import { EARTH_GEOMETRY } from '@/lib/geo'
+import surfaceVertex from '@/shaders/earth.vert.glsl'
+import surfaceFragment from '@/shaders/earth.frag.glsl'
+import horizonVertex from '@/shaders/horizon.vert.glsl'
+import horizonFragment from '@/shaders/horizon.frag.glsl'
 
-export function GlobeCore() {
-  const globe = useMemo(() => {
-    const g = new ThreeGlobe({ animateIn: false })
+const relief = '/textures/relief.webp'
 
-    g.globeImageUrl('/textures/earth-night.jpg')
-      .bumpImageUrl('/textures/earth-topology.png')
-      .showAtmosphere(true)
-      .atmosphereColor('#1a3a5c')
-      .atmosphereAltitude(0.15)
+class ChartLoader extends TextureLoader {
+  override load(...args: Parameters<TextureLoader['load']>) {
+    const texture = super.load(...args)
+    texture.wrapS = RepeatWrapping
+    // A single-channel 4096 × 2048 height field uses the same storage as 2048 × 1024 RGBA.
+    if (args[0] === relief) texture.format = RedFormat
+    return texture
+  }
+}
 
-    g.onGlobeReady(() => {
-      g.traverse((child) => {
-        if (child instanceof THREE.Mesh && child.material) {
-          const mat = child.material as THREE.MeshPhongMaterial
-          if (mat.emissive) mat.emissive.set(0x000000)
-        }
-      })
-    })
+export function GlobeCore({ ranked }: { ranked: boolean }) {
+  const surface = useRef<ShaderMaterial>(null!)
+  const invalidate = useThree((s) => s.invalidate)
+  const [geography, elevation] = useLoader(ChartLoader, [
+    '/textures/boundaries.png', relief,
+  ])
+  const uniforms = useMemo(() => ({
+    geography: { value: geography }, elevation: { value: elevation }, uRanked: { value: 0 },
+  }), [geography, elevation])
 
-    fetch('/geojson/ne_110m_countries.geojson')
-      .then((r) => r.json())
-      .then((countries) => {
-        g.polygonsData(countries.features)
-          .polygonCapColor(() => 'rgba(0,0,0,0)')
-          .polygonSideColor(() => 'rgba(0,0,0,0)')
-          .polygonStrokeColor(() => 'rgba(140, 180, 220, 0.4)')
-          .polygonAltitude(0.001)
-      })
+  useLayoutEffect(() => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      surface.current.uniforms.uRanked.value = Number(ranked)
+    }
+    invalidate()
+  }, [ranked, invalidate])
+  useFrame((_, delta) => {
+    const level = surface.current.uniforms.uRanked
+    if (level.value === Number(ranked)) return
+    level.value = Math.max(0, Math.min(1, level.value + (ranked ? 1 : -1) * Math.min(.05, delta) * 1.6))
+    invalidate()
+  })
 
-    return g
-  }, [])
-
-  return <primitive object={globe} />
+  return <>
+    {/* Draw sky last among opaque objects so the depth buffer rejects the globe interior. */}
+    <mesh renderOrder={1} frustumCulled={false}>
+      <planeGeometry args={[2, 2]} />
+      <shaderMaterial vertexShader={horizonVertex} fragmentShader={horizonFragment}
+        depthWrite={false} />
+    </mesh>
+    <mesh>
+      <sphereGeometry args={EARTH_GEOMETRY} />
+      <shaderMaterial ref={surface} uniforms={uniforms} vertexShader={surfaceVertex} fragmentShader={surfaceFragment} />
+    </mesh>
+  </>
 }
